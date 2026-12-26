@@ -32,6 +32,10 @@
         gap: 12px !important;
     }
 
+    #inventario-search-bar>select {
+        width: 100% !important;
+    }
+
     #inventario-search-bar>div:first-child {
         max-width: 100% !important;
     }

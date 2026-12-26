@@ -683,11 +683,14 @@ app.get('/api/productos', async (req, res) => {
         };
 
         if (req.query.q) {
-            const search = String(req.query.q).trim();
-            queryParams.where.OR = [
-                { nombre: { contains: search, mode: 'insensitive' } },
-                { codigo: { contains: search, mode: 'insensitive' } }
-            ];
+            // Cada palabra debe aparecer en el nombre o el código, en cualquier orden
+            const palabras = String(req.query.q).trim().split(/\s+/).filter(Boolean);
+            queryParams.where.AND = palabras.map(palabra => ({
+                OR: [
+                    { nombre: { contains: palabra, mode: 'insensitive' } },
+                    { codigo: { contains: palabra, mode: 'insensitive' } }
+                ]
+            }));
         }
 
         if (req.query.page) {

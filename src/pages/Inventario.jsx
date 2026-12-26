@@ -89,8 +89,12 @@ export default function Inventario() {
 
     const canDisminuir = userPermisos.includes('all') || userPermisos.includes('inventario_disminuir');
 
+    // Identifica la última consulta: una respuesta lenta no debe pisar a una búsqueda más reciente
+    const ultimaConsulta = useRef(0);
+
     // Fetch data from API
     const fetchData = async (currentPage = page, searchQuery = search) => {
+        const consulta = ++ultimaConsulta.current;
         try {
             setLoading(true);
             const queryParams = new URLSearchParams();
@@ -103,6 +107,8 @@ export default function Inventario() {
                 api.get('/servicios').catch(() => null),
                 api.get('/ubicaciones').catch(() => null)
             ]);
+
+            if (consulta !== ultimaConsulta.current) return;
 
             if (prodRes?.data) {
                 // Ahora prodRes.data puede tener { data: [...], meta: {...} } si mandamos ?page=
@@ -121,7 +127,7 @@ export default function Inventario() {
         } catch (error) {
             console.error('Error fetching data:', error);
         } finally {
-            setLoading(false);
+            if (consulta === ultimaConsulta.current) setLoading(false);
         }
     };
 
@@ -826,8 +832,8 @@ export default function Inventario() {
                     </div>
                 </div>
 
-                <div id="inventario-search-bar" style={{ display: 'flex', gap: '12px', alignItems: 'center', flex: 1, minWidth: '300px', maxWidth: '500px' }}>
-                    <div style={{ position: 'relative', flex: 1 }}>
+                <div id="inventario-search-bar" style={{ display: 'flex', gap: '12px', alignItems: 'center', flex: 1, minWidth: '300px', maxWidth: '600px' }}>
+                    <div style={{ position: 'relative', flex: 1, minWidth: '180px' }}>
                         <Search size={18} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#9CA3AF' }} />
                         <input
                             type="text"
@@ -840,7 +846,8 @@ export default function Inventario() {
                     <select
                         value={categoryFilter}
                         onChange={(e) => setCategoryFilter(e.target.value)}
-                        style={{ padding: '8px 12px', border: '1px solid #ECECEC', borderRadius: '14px', fontSize: '14px', outline: 'none', backgroundColor: '#fff' }}
+                        title={categoryFilter}
+                        style={{ width: '150px', flexShrink: 0, textOverflow: 'ellipsis', padding: '8px 12px', border: '1px solid #ECECEC', borderRadius: '14px', fontSize: '14px', outline: 'none', backgroundColor: '#fff' }}
                     >
                         {categories.map(cat => (
                             <option key={cat} value={cat}>{cat}</option>

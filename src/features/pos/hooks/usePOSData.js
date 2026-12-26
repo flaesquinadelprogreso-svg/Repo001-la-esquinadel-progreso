@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import api from '../../../api/client';
 
 export function usePOSData(search, setSelectedAccountId) {
@@ -11,15 +11,20 @@ export function usePOSData(search, setSelectedAccountId) {
     const [isCajaOpen, setIsCajaOpen] = useState(false);
     const [isSearching, setIsSearching] = useState(false);
 
+    // Identifica la última búsqueda: una respuesta lenta no debe pisar a una más reciente
+    const ultimaBusqueda = useRef(0);
+
     const fetchData = async (searchQuery = '', isSearch = false) => {
         try {
             if (!isSearch) setLoading(true);
-            const queryParams = searchQuery ? `?q=${searchQuery}` : `?limit=12`;
+            const queryParams = searchQuery ? `?q=${encodeURIComponent(searchQuery)}` : `?limit=12`;
 
             if (isSearch) {
                 // Solo recargar productos en búsquedas
+                const busqueda = ++ultimaBusqueda.current;
                 setIsSearching(true);
                 const prodRes = await api.get(`/productos${queryParams}`);
+                if (busqueda !== ultimaBusqueda.current) return;
                 setProducts(prodRes.data);
             } else {
                 const [recentRes, servRes, cliRes, cuentaRes] = await Promise.all([
