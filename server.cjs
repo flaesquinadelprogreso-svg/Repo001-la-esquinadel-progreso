@@ -693,6 +693,12 @@ app.get('/api/productos', async (req, res) => {
             }));
         }
 
+        // Solo productos con existencias en la bodega indicada
+        const ubicacionId = parseInt(String(req.query.ubicacionId));
+        if (ubicacionId) {
+            queryParams.where.stockUbicaciones = { some: { ubicacionId, stock: { gt: 0 } } };
+        }
+
         if (req.query.page) {
             const page = parseInt(String(req.query.page)) || 1;
             const limit = parseInt(String(req.query.limit)) || 50;

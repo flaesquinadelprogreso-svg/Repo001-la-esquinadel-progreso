@@ -35,6 +35,7 @@ export default function Inventario() {
     const [view, setView] = useState('grid');
     const [search, setSearch] = useState('');
     const [categoryFilter, setCategoryFilter] = useState('Todas');
+    const [bodegaFilter, setBodegaFilter] = useState('');
     const [products, setProducts] = useState([]);
     const [services, setServices] = useState([]);
     const [ubicaciones, setUbicaciones] = useState([]);
@@ -101,6 +102,7 @@ export default function Inventario() {
             queryParams.append('page', currentPage);
             queryParams.append('limit', limit);
             if (searchQuery) queryParams.append('q', searchQuery);
+            if (bodegaFilter) queryParams.append('ubicacionId', bodegaFilter);
 
             const [prodRes, servRes, ubiRes] = await Promise.all([
                 api.get(`/productos?${queryParams.toString()}`).catch(() => null),
@@ -137,7 +139,7 @@ export default function Inventario() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [page]);
 
-    // Handle search debounce
+    // Handle search / bodega filter debounce
     useEffect(() => {
         const delayDebounceFn = setTimeout(() => {
             setPage(1); // Reset to page 1 on new search
@@ -146,7 +148,7 @@ export default function Inventario() {
 
         return () => clearTimeout(delayDebounceFn);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [search]);
+    }, [search, bodegaFilter]);
 
     // Get unique categories (esta lógica puede no ser 100% precisa si está paginado en backend, requiere un endpoint de categorías o asumir las vistas)
     const categories = ['Todas', ...new Set(products.map(p => p.categoria).filter(Boolean))];
@@ -163,10 +165,16 @@ export default function Inventario() {
             s.codigo?.toLowerCase().includes(search.toLowerCase());
     });
 
+    // Con una bodega elegida, las cantidades visibles son las de esa bodega
+    const bodegaActiva = ubicaciones.find(u => String(u.id) === bodegaFilter);
+    const getStockVisible = (product) => bodegaActiva
+        ? product.stockUbicaciones?.find(s => s.ubicacionId === bodegaActiva.id)?.stock || 0
+        : getTotalStock(product);
+
     // Combined items for unified list (Strict limit of exactly 'limit' items per page)
     const combinedItems = [
         ...filteredProducts.map(p => ({ ...p, type: 'product' })),
-        ...(page === 1 ? filteredServices.map(s => ({ ...s, type: 'service' })) : [])
+        ...(page === 1 && !bodegaFilter ? filteredServices.map(s => ({ ...s, type: 'service' })) : [])
     ].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)).slice(0, limit);
 
     // Open edit modal
@@ -729,7 +737,7 @@ export default function Inventario() {
                             >
                                 <PackagePlus size={12} color={isLow ? '#DC2626' : '#6B7280'} />
                                 <span style={{ fontSize: '12px', fontWeight: 700, color: isLow ? '#DC2626' : '#111827' }}>
-                                    {formatQty(totalStock)}
+                                    {formatQty(getStockVisible(product))}
                                 </span>
                             </button>
                         )}
@@ -824,7 +832,7 @@ export default function Inventario() {
                     <h1 style={{ fontSize: '20px', fontWeight: 600, color: '#111827' }}>Inventario</h1>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '2px' }}>
                         <span style={{ fontSize: '12px', backgroundColor: '#EFF4FF', color: '#2563EB', padding: '2px 8px', borderRadius: '999px', fontWeight: 600 }}>
-                            {totalProducts} productos
+                            {totalProducts} productos{bodegaActiva ? ` en ${bodegaActiva.nombre.trim()}` : ''}
                         </span>
                         <span style={{ fontSize: '12px', backgroundColor: '#FFF9E6', color: '#D69A00', padding: '2px 8px', borderRadius: '999px', fontWeight: 600 }}>
                             {services.length} servicios
@@ -832,7 +840,7 @@ export default function Inventario() {
                     </div>
                 </div>
 
-                <div id="inventario-search-bar" style={{ display: 'flex', gap: '12px', alignItems: 'center', flex: 1, minWidth: '300px', maxWidth: '600px' }}>
+                <div id="inventario-search-bar" style={{ display: 'flex', gap: '12px', alignItems: 'center', flex: 1, minWidth: '600px', maxWidth: '760px' }}>
                     <div style={{ position: 'relative', flex: 1, minWidth: '180px' }}>
                         <Search size={18} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#9CA3AF' }} />
                         <input
@@ -843,6 +851,18 @@ export default function Inventario() {
                             style={{ width: '100%', padding: '8px 12px 8px 40px', border: '1px solid #ECECEC', borderRadius: '14px', fontSize: '14px', outline: 'none' }}
                         />
                     </div>
+                    <select
+                        value={bodegaFilter}
+                        onChange={(e) => setBodegaFilter(e.target.value)}
+                        aria-label="Filtrar por bodega"
+                        title={bodegaActiva?.nombre || 'Todas las bodegas'}
+                        style={{ width: '165px', flexShrink: 0, textOverflow: 'ellipsis', padding: '8px 12px', border: '1px solid #ECECEC', borderRadius: '14px', fontSize: '14px', outline: 'none', backgroundColor: '#fff' }}
+                    >
+                        <option value="">Todas las bodegas</option>
+                        {ubicaciones.map(u => (
+                            <option key={u.id} value={u.id}>{u.nombre}</option>
+                        ))}
+                    </select>
                     <select
                         value={categoryFilter}
                         onChange={(e) => setCategoryFilter(e.target.value)}
@@ -962,7 +982,7 @@ export default function Inventario() {
                                                     style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: getTotalStock(item) <= 5 ? '#FDECEC' : '#F3F4F6', padding: '4px 8px', borderRadius: '4px', border: 'none', cursor: 'pointer' }}
                                                 >
                                                     <PackagePlus size={12} color={getTotalStock(item) <= 5 ? '#DC2626' : '#6B7280'} />
-                                                    <span style={{ fontSize: '13px', fontWeight: 600, color: getTotalStock(item) <= 5 ? '#DC2626' : '#111827' }}>{formatQty(getTotalStock(item))}</span>
+                                                    <span style={{ fontSize: '13px', fontWeight: 600, color: getTotalStock(item) <= 5 ? '#DC2626' : '#111827' }}>{formatQty(getStockVisible(item))}</span>
                                                 </button>
                                             ) : '-'}
                                         </td>
