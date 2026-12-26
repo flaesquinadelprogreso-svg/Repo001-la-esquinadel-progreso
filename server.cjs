@@ -847,77 +847,66 @@ app.post('/api/inventario/importar', async (req, res) => {
 
         let insertados = 0;
         let actualizados = 0;
-        let errores = 0;
+        const detalleErrores = [];
 
         for (const p of productos) {
             try {
-                if (!p.codigo || !p.nombre || p.precio === undefined || p.stock === undefined) {
-                    logger.warn(`Producto saltado por campos incompletos: ${JSON.stringify(p)}`);
-                    errores++;
+                if (!p.codigo || !p.nombre) {
+                    detalleErrores.push({ codigo: p.codigo || '(sin código)', error: 'Falta el código o el nombre' });
                     continue;
                 }
 
-                // Normalizar valores (centavos)
-                const precio = parseInt(p.precio) || 0;
-                const costo = p.costo ? parseInt(p.costo) : 0;
-                const stock = parseFloat(p.stock) || 0;
-                const stockMinimo = p.stockMinimo !== undefined ? parseFloat(p.stockMinimo) : 5;
+                // Lo que no venga en el Excel queda undefined: Prisma conserva el valor actual al actualizar
+                const entero = (valor) => {
+                    const numero = Math.round(Number(valor));
+                    return valor === undefined || valor === null || !Number.isFinite(numero) ? undefined : numero;
+                };
+                const datos = {
+                    nombre: String(p.nombre),
+                    precio: entero(p.precio),
+                    costo: entero(p.costo),
+                    stockMinimo: entero(p.stockMinimo),
+                    categoria: p.categoria ? String(p.categoria) : undefined
+                };
+
+                // Cantidades por bodega; si el Excel trae una sola cantidad, va a la ubicación principal
+                const stocks = Array.isArray(p.stocks) ? [...p.stocks] : [];
+                if (stocks.length === 0 && p.stock !== undefined && p.stock !== null) {
+                    stocks.push({ ubicacionId: ubicacionDefecto.id, stock: p.stock });
+                }
 
                 // Transacción individual por producto para que un error no falle todo el lote
-                await prisma.$transaction(async (tx) => {
-                    let productoDB = await tx.producto.findUnique({ where: { codigo: String(p.codigo) } });
+                const existia = await prisma.$transaction(async (tx) => {
+                    const codigo = String(p.codigo);
+                    const previo = await tx.producto.findUnique({ where: { codigo } });
+                    const productoDB = previo
+                        ? await tx.producto.update({ where: { id: previo.id }, data: datos })
+                        : await tx.producto.create({ data: { ...datos, codigo, precio: datos.precio ?? 0 } });
 
-                    if (productoDB) {
-                        // Actualizar
-                        productoDB = await tx.producto.update({
-                            where: { id: productoDB.id },
-                            data: {
-                                nombre: String(p.nombre),
-                                precio: precio,
-                                costo: costo,
-                                stockMinimo: stockMinimo,
-                                categoria: p.categoria ? String(p.categoria) : productoDB.categoria
-                            }
-                        });
-
-                        // Actualizar Stock sumando al existente o seteando el del Excel?
-                        // El excel dice "Stock real", así que sobreescribimos.
+                    for (const s of stocks) {
+                        const ubicacionId = Number(s.ubicacionId);
+                        const stock = Number(s.stock);
+                        if (!Number.isInteger(ubicacionId) || !Number.isFinite(stock)) {
+                            throw new Error('Cantidad o bodega inválida');
+                        }
+                        // La cantidad del Excel es el stock real: reemplaza la existente
                         await tx.stockUbicacion.upsert({
-                            where: { productoId_ubicacionId: { productoId: productoDB.id, ubicacionId: ubicacionDefecto.id } },
-                            update: { stock: stock },
-                            create: { productoId: productoDB.id, ubicacionId: ubicacionDefecto.id, stock: stock }
+                            where: { productoId_ubicacionId: { productoId: productoDB.id, ubicacionId } },
+                            update: { stock },
+                            create: { productoId: productoDB.id, ubicacionId, stock }
                         });
-                        actualizados++;
-                    } else {
-                        // Crear
-                        productoDB = await tx.producto.create({
-                            data: {
-                                codigo: String(p.codigo),
-                                nombre: String(p.nombre),
-                                precio: precio,
-                                costo: costo,
-                                categoria: p.categoria ? String(p.categoria) : null,
-                                stockMinimo: stockMinimo
-                            }
-                        });
-
-                        await tx.stockUbicacion.create({
-                            data: {
-                                productoId: productoDB.id,
-                                ubicacionId: ubicacionDefecto.id,
-                                stock: stock
-                            }
-                        });
-                        insertados++;
                     }
+                    return Boolean(previo);
                 });
+                if (existia) actualizados++;
+                else insertados++;
             } catch (err) {
                 logger.error(`Error procesando SKU ${p.codigo}: ${err.message}`);
-                errores++;
+                detalleErrores.push({ codigo: p.codigo, error: 'No se pudo guardar' });
             }
         }
 
-        res.json({ success: true, insertados, actualizados, errores });
+        res.json({ success: true, insertados, actualizados, errores: detalleErrores.length, detalleErrores });
     } catch (error) {
         logger.error('Error general en importación masiva:', error);
         res.status(500).json({ error: 'Error del servidor al procesar el Excel' });

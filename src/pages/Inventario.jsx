@@ -4,6 +4,7 @@ import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Modal from '../components/ui/Modal';
 import { formatPesos, parseCurrency, handleCurrencyChange } from '../utils/currency';
+import { leerInventario, normalizar } from '../utils/importarInventario';
 import * as XLSX from 'xlsx';
 
 import api from '../api/client';
@@ -484,79 +485,51 @@ export default function Inventario() {
                 return;
             }
 
-            // Limpiar los encabezados removiendo tildes y todo espacio en blanco para evitar problemas de tipeo
-            const headers = jsonData[0].map(h =>
-                String(h).toLowerCase()
-                    .normalize("NFD").replace(/[\u0300-\u036f]/g, "") // quita tildes
-                    .replace(/\s+/g, '') // quita todos los espacios
-            );
+            // Se consultan en el momento para no depender de lo que esté cargado en pantalla
+            const [ubiRes, prodRes] = await Promise.all([api.get('/ubicaciones'), api.get('/productos')]);
+            const { productos: payloadProductos, bodegas, omitidas, faltantes } = leerInventario(jsonData, ubiRes.data);
 
-            // Mapear dinámicamente según lo acordado: CODIGO, NOMBRE, CANTIDAD, STOCK MINIMO, COSTO, PRECIO DE VENTA
-            const idxCodigo = headers.findIndex(h => h.includes('codigo') || h.includes('sku'));
-            const idxNombre = headers.findIndex(h => h.includes('nombre') || h.includes('producto') || h.includes('desc'));
-            const idxPrecio = headers.findIndex(h => h.includes('precio') || h.includes('pvp') || h.includes('preciodeventa'));
-            const idxCosto = headers.findIndex(h => h.includes('costo') || h.includes('compra'));
-            const idxStock = headers.findIndex(h => h.includes('cantidad') || h.includes('stock') || h.includes('cant'));
-            const idxStockMinimo = headers.findIndex(h => h.includes('stockminimo') || h.includes('minimo'));
-            const idxCategoria = headers.findIndex(h => h.includes('categoria') || h.includes('fam') || h.includes('linea'));
-
-            if (idxCodigo === -1 || idxNombre === -1 || idxPrecio === -1 || idxStock === -1) {
-                alert(`Error: Faltan columnas en el Excel.\nColumnas leídas y limpiadas: ${headers.join(', ')}\nBuscando (sin espacios): codigo, nombre, cantidad, preciodeventa.`);
-                setIsImporting(false);
+            if (faltantes.length > 0) {
+                alert(`Faltan columnas en el Excel: ${faltantes.join(', ')}.\n\nColumnas encontradas: ${jsonData[0].filter(Boolean).join(', ')}`);
                 return;
             }
-
-            const payloadProductos = [];
-
-            // Helper to parse money amounts like "19.250" or "19,250" → 19250 (enteros/centavos)
-            const parseAmount = (val) => {
-                if (val === undefined || val === null || val === '') return 0;
-                if (typeof val === 'number') return Math.round(val);
-                const cleanStr = String(val).replace(/\./g, '').split(',')[0];
-                return parseInt(cleanStr) || 0;
-            };
-
-            // Helper to parse quantities that can be decimal: "212,5" → 212.5, "3.5" → 3.5
-            const parseQty = (val) => {
-                if (val === undefined || val === null || val === '') return 0;
-                if (typeof val === 'number') return val;
-                // Reemplazar coma decimal por punto
-                const cleanStr = String(val).replace(',', '.');
-                return parseFloat(cleanStr) || 0;
-            };
-
-            for (let i = 1; i < jsonData.length; i++) {
-                const row = jsonData[i];
-                if (!row[idxCodigo] || !row[idxNombre]) continue;
-
-                const productoObj = {
-                    codigo: String(row[idxCodigo]),
-                    nombre: String(row[idxNombre]),
-                    precio: parseAmount(row[idxPrecio]),
-                    costo: idxCosto !== -1 ? parseAmount(row[idxCosto]) : 0,
-                    stock: idxStock !== -1 ? parseQty(row[idxStock]) : 0,
-                    stockMinimo: idxStockMinimo !== -1 ? parseQty(row[idxStockMinimo]) : 0,
-                    categoria: idxCategoria !== -1 ? String(row[idxCategoria]) : 'Sin Categoría'
-                };
-                payloadProductos.push(productoObj);
-            }
-
             if (payloadProductos.length === 0) {
                 alert('No se encontraron productos válidos en el archivo.');
-                setIsImporting(false);
                 return;
             }
 
-            if (!confirm(`Se encontraron ${payloadProductos.length} productos listos para importar a la sede principal.\n\nPrecios serán interpretados como enteros (ej. "19.250" → $19,250).\nCantidades aceptan decimales (ej. "212,5" → 212.5 unidades).\n¿Desea proceder?`)) {
-                fileImportRef.current.value = null; // reset
-                setIsImporting(false);
-                return;
+            const existentes = new Map(prodRes.data.map(p => [p.codigo, p]));
+            const yaExisten = payloadProductos.filter(p => existentes.has(p.codigo));
+            const cambianNombre = yaExisten.filter(p => normalizar(existentes.get(p.codigo).nombre) !== normalizar(p.nombre));
+            const quedanSinPrecio = payloadProductos.filter(p => !(p.precio ?? existentes.get(p.codigo)?.precio));
+            const bodegasNuevas = bodegas.filter(b => !b.ubicacionId);
+
+            const resumen = [
+                `Se encontraron ${payloadProductos.length} productos: ${payloadProductos.length - yaExisten.length} nuevos y ${yaExisten.length} que ya existen.`,
+                bodegas.length > 0 && `Bodegas: ${bodegas.map(b => b.nombre).join(', ')}.`,
+                bodegasNuevas.length > 0 && `Se crearán estas bodegas: ${bodegasNuevas.map(b => b.nombre).join(', ')}.`,
+                yaExisten.length > 0 && 'En los que ya existen, la cantidad del Excel REEMPLAZA la actual. Las celdas vacías no cambian nada.',
+                cambianNombre.length > 0 && `ATENCIÓN: ${cambianNombre.length} códigos ya existen con OTRO nombre y se renombrarán. Ej.: ${cambianNombre.slice(0, 3).map(p => `${p.codigo} "${existentes.get(p.codigo).nombre}" → "${p.nombre}"`).join('; ')}.`,
+                quedanSinPrecio.length > 0 && `${quedanSinPrecio.length} productos quedarán con precio $0 hasta que se les ponga precio.`,
+                omitidas.length > 0 && `${omitidas.length} filas se omitirán:\n${omitidas.slice(0, 5).join('\n')}`,
+                '¿Desea continuar?'
+            ].filter(Boolean).join('\n\n');
+            if (!confirm(resumen)) return;
+
+            const idPorBodega = new Map(bodegas.map(b => [b.nombre, b.ubicacionId]));
+            for (const b of bodegasNuevas) {
+                const nueva = await api.post('/ubicaciones', { nombre: b.nombre });
+                idPorBodega.set(b.nombre, nueva.data.id);
             }
+            payloadProductos.forEach(p => {
+                p.stocks = p.stocks.map(({ bodega, stock }) => ({ ubicacionId: idPorBodega.get(bodega), stock }));
+            });
 
             // Enviar en lotes de 50 para mostrar progreso
             const BATCH_SIZE = 50;
             const totalProductos = payloadProductos.length;
-            let totalInsertados = 0, totalActualizados = 0, totalErrores = 0;
+            let totalInsertados = 0, totalActualizados = 0;
+            const detalleErrores = [];
             setImportProgress({ current: 0, total: totalProductos });
 
             for (let i = 0; i < totalProductos; i += BATCH_SIZE) {
@@ -565,20 +538,23 @@ export default function Inventario() {
                 if (response.data?.success) {
                     totalInsertados += response.data.insertados || 0;
                     totalActualizados += response.data.actualizados || 0;
-                    totalErrores += response.data.errores || 0;
+                    detalleErrores.push(...(response.data.detalleErrores || []));
                 }
                 setImportProgress({ current: Math.min(i + batch.length, totalProductos), total: totalProductos });
             }
 
-            alert(`¡Éxito! Importación completada:\n- Creados nuevos: ${totalInsertados}\n- Actualizados: ${totalActualizados}\n- Errores/Omitidos: ${totalErrores}`);
-            setImportProgress({ current: 0, total: 0 });
+            alert([
+                `Importación completada:\n- Creados: ${totalInsertados}\n- Actualizados: ${totalActualizados}\n- Con error: ${detalleErrores.length}`,
+                detalleErrores.length > 0 && detalleErrores.slice(0, 10).map(e => `${e.codigo}: ${e.error}`).join('\n')
+            ].filter(Boolean).join('\n\n'));
             fetchData();
 
         } catch (error) {
             console.error('Error importando Excel:', error);
-            alert('Error crítico al leer Excel: ' + (error.message || 'Revise el formato del archivo y vuelva a intentarlo.'));
+            alert('No se pudo completar la importación: ' + (error.response?.data?.error || error.message || 'Revise el formato del archivo y vuelva a intentarlo.'));
         } finally {
             setIsImporting(false);
+            setImportProgress({ current: 0, total: 0 });
             if (fileImportRef.current) fileImportRef.current.value = null;
         }
     };
@@ -1642,6 +1618,9 @@ export default function Inventario() {
                         animation: 'spin 1s linear infinite', marginBottom: '16px'
                     }}></div>
                     <h2 style={{ fontSize: '20px', fontWeight: 'bold' }}>Procesando Excel...</h2>
+                    {importProgress.total > 0 && (
+                        <p style={{ fontSize: '16px', marginTop: '8px' }}>{importProgress.current} de {importProgress.total} productos</p>
+                    )}
                     <p style={{ fontSize: '14px', marginTop: '8px', color: '#ECECEC' }}>Esto puede tardar unos segundos. Por favor, no actualice la página.</p>
                     <style>
                         {`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}
