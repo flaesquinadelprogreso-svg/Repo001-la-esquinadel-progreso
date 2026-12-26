@@ -674,18 +674,17 @@ app.delete('/api/ubicaciones/:id', async (req, res) => {
 // PRODUCTOS
 // ═══════════════════════════════════════════════════════════════
 
+// Alfabético en español; "#2" va antes que "#10"
+const ordenAlfabetico = new Intl.Collator('es', { sensitivity: 'base', numeric: true });
+
 app.get('/api/productos', async (req, res) => {
     try {
-        const queryParams = {
-            include: { stockUbicaciones: { include: { ubicacion: true } } },
-            orderBy: { createdAt: 'desc' },
-            where: { activo: true }
-        };
+        const where = { activo: true };
 
         if (req.query.q) {
             // Cada palabra debe aparecer en el nombre o el código, en cualquier orden
             const palabras = String(req.query.q).trim().split(/\s+/).filter(Boolean);
-            queryParams.where.AND = palabras.map(palabra => ({
+            where.AND = palabras.map(palabra => ({
                 OR: [
                     { nombre: { contains: palabra, mode: 'insensitive' } },
                     { codigo: { contains: palabra, mode: 'insensitive' } }
@@ -696,24 +695,29 @@ app.get('/api/productos', async (req, res) => {
         // Solo productos con existencias en la bodega indicada
         const ubicacionId = parseInt(String(req.query.ubicacionId));
         if (ubicacionId) {
-            queryParams.where.stockUbicaciones = { some: { ubicacionId, stock: { gt: 0 } } };
+            where.stockUbicaciones = { some: { ubicacionId, stock: { gt: 0 } } };
         }
+
+        // El orden se calcula aquí y no en la base para que no dependa de mayúsculas, tildes ni de su configuración
+        const ordenados = (await prisma.producto.findMany({ where, select: { id: true, nombre: true } }))
+            .sort((a, b) => ordenAlfabetico.compare(a.nombre.trim(), b.nombre.trim()) || a.id - b.id);
+
+        const obtener = async (seleccion) => {
+            const productos = await prisma.producto.findMany({
+                where: { id: { in: seleccion.map(p => p.id) } },
+                include: { stockUbicaciones: { include: { ubicacion: true } } }
+            });
+            const porId = new Map(productos.map(p => [p.id, p]));
+            return seleccion.map(p => porId.get(p.id)).filter(Boolean);
+        };
 
         if (req.query.page) {
             const page = parseInt(String(req.query.page)) || 1;
             const limit = parseInt(String(req.query.limit)) || 50;
-            const skip = (page - 1) * limit;
-
-            queryParams.take = limit;
-            queryParams.skip = skip;
-
-            const [productos, total] = await Promise.all([
-                prisma.producto.findMany(queryParams),
-                prisma.producto.count({ where: queryParams.where })
-            ]);
+            const total = ordenados.length;
 
             return res.json({
-                data: productos,
+                data: await obtener(ordenados.slice((page - 1) * limit, page * limit)),
                 meta: {
                     total,
                     page,
@@ -721,13 +725,10 @@ app.get('/api/productos', async (req, res) => {
                     totalPages: Math.ceil(total / limit)
                 }
             });
-        } else {
-            if (req.query.limit) {
-                queryParams.take = parseInt(String(req.query.limit)) || 50;
-            }
-            const productos = await prisma.producto.findMany(queryParams);
-            res.json(productos);
         }
+
+        const limit = req.query.limit ? parseInt(String(req.query.limit)) || 50 : undefined;
+        res.json(await obtener(ordenados.slice(0, limit)));
     } catch (error) {
         res.status(500).json({ error: 'Error al obtener productos' });
     }

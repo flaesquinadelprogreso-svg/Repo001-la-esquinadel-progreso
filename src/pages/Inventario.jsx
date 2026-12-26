@@ -171,11 +171,12 @@ export default function Inventario() {
         ? product.stockUbicaciones?.find(s => s.ubicacionId === bodegaActiva.id)?.stock || 0
         : getTotalStock(product);
 
-    // Combined items for unified list (Strict limit of exactly 'limit' items per page)
+    // Productos en el orden alfabético que envía el servidor; los servicios van al final de la primera página
     const combinedItems = [
         ...filteredProducts.map(p => ({ ...p, type: 'product' })),
         ...(page === 1 && !bodegaFilter ? filteredServices.map(s => ({ ...s, type: 'service' })) : [])
-    ].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)).slice(0, limit);
+            .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { numeric: true }))
+    ];
 
     // Open edit modal
     const openEdit = (product) => {
